@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>En film, sen slut</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e9f3fb;--card:#fff;--ink:#14314d;--soft:#57718a;--sun:#ffc533;--stop:#d9482b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f2133;--card:#1a334b;--ink:#eef6ff;--soft:#a5bdd4;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 17px/1.4 "Baloo 2",system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:640px;margin:auto;padding:20px}
+h1{font-size:2.1rem;line-height:1.1;margin:8px 0 20px}
+h2{font-size:1.15rem;margin:22px 0 8px}
+button,input{font:inherit;color:inherit;border:0;border-radius:14px;padding:12px 16px;background:var(--card)}
+button{cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-width:58px;font-weight:800}
+.chip[aria-pressed=true],.go{background:var(--sun);color:#14314d}
+.go{width:100%;font-size:1.4rem;font-weight:800;padding:18px;margin-top:28px}
+.quiet{background:none;color:var(--soft);text-decoration:underline}
+.film{background:var(--card);border-radius:18px;overflow:hidden;margin-bottom:14px}
+.film button{display:block;width:100%;text-align:left;padding:0;border-radius:0}
+.film img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block}
+.film span{display:block;padding:8px 14px}
+.film .hide{padding:4px 14px 10px;color:var(--soft);font-size:.85rem}
+#frame{aspect-ratio:16/9;background:#000}
+#frame iframe{width:100%;height:100%;border:0}
+#end{text-align:center;padding-top:18vh}
+#end h1{font-size:6rem;color:var(--stop);margin:0}
+input{width:100%;margin-bottom:8px}
+input[type=number]{width:90px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<section id="home">
+  <h1>En film,<br>sen slut</h1>
+  <h2>Hur länge?</h2><div class="row" id="times"></div>
+  <h2>Hur gammal?</h2><div class="row" id="ages"></div>
+  <button class="go" id="show">Visa klipp</button>
+  <button class="quiet" data-go="settings">Inställningar</button>
+</section>
+
+<section id="list" hidden>
+  <button class="quiet" data-go="home">Tillbaka</button>
+  <p id="status" role="status"></p>
+  <div id="films"></div>
+  <button id="more" hidden>Visa andra</button>
+</section>
+
+<section id="play" hidden>
+  <div id="frame"></div>
+  <p id="title"></p>
+  <div class="row"><button id="pause">Pausa / spela</button><button id="abort">Håll in för att avbryta</button></div>
+</section>
+
+<section id="end" hidden>
+  <h1>Slut!</h1>
+  <p>Nu är filmen slut.</p>
+  <button class="quiet" id="back">Vuxen: håll in för ny film</button>
+</section>
+
+<section id="settings" hidden>
+  <button class="quiet" data-go="home">Tillbaka</button>
+  <h2>YouTube API-nyckel</h2>
+  <input id="key" type="password" autocomplete="off" aria-label="API-nyckel">
+  <h2>Godkända kanaler</h2>
+  <input id="handle" placeholder="@kanalnamn eller kanalens länk" autocapitalize="off" aria-label="Kanal">
+  <div class="row">
+    <label>Från år <input id="min" type="number" value="1" min="0" max="12"></label>
+    <label>Till år <input id="max" type="number" value="3" min="0" max="12"></label>
+  </div>
+  <button class="go" id="add">Lägg till kanal</button>
+  <p id="msg" role="status"></p>
+  <div id="channels"></div>
+  <button class="quiet" id="unhide">Visa dolda klipp igen</button>
+</section>
+</main>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+const MIN_ANDEL = 0.75; // 15 min valt => 11:15–15:00
+const $ = id => document.getElementById(id);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem('fs_' + k)) ?? d } catch { return d } };
+const save = (k, v) => { try { localStorage.setItem('fs_' + k, JSON.stringify(v)) } catch {} };
+let time = load('time', 15), age = load('age', 2), channels = load('channels', []), hidden = load('hidden', []);
+const cache = {};
+let pool = [], player, watcher, run = 0;
+
+function go(id) {
+  run++;
+  document.querySelectorAll('section').forEach(s => s.hidden = s.id !== id);
+  scrollTo(0, 0);
+}
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function chips(box, values, current, label, pick) {
+  box.replaceChildren(...values.map(v => {
+    const b = el('button', label(v), 'chip');
+    b.setAttribute('aria-pressed', v === current);
+    b.onclick = () => { pick(v); chips(box, values, v, label, pick) };
+    return b;
+  }));
+}
+chips($('times'), [5, 10, 15, 20, 30], time, v => v + ' min', v => save('time', time = v));
+chips($('ages'), [1, 2, 3, 4, 5, 6, 7], age, v => v + ' år', v => save('age', age = v));
+
+async function api(path, params) {
+  const q = new URLSearchParams({ ...params, key: load('key', '') });
+  const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?${q}`);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || 'YouTube svarade inte');
+  return j;
+}
+
+const seconds = iso => {
+  const m = /P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(iso || '') || [];
+  return (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0);
+};
+
+async function videos(ch) {
+  if (cache[ch.id]) return cache[ch.id];
+  const out = [];
+  let pageToken = '';
+  for (let i = 0; i < 6; i++) { // upp till 300 senaste klippen
+    const p = await api('playlistItems', { part: 'contentDetails', playlistId: ch.uploads, maxResults: 50, pageToken });
+    const id = p.items.map(x => x.contentDetails.videoId).join(',');
+    if (id) {
+      const v = await api('videos', { part: 'snippet,contentDetails,status', id });
+      for (const x of v.items) {
+        if (!x.status.embeddable || !x.status.madeForKids || x.snippet.liveBroadcastContent !== 'none') continue;
+        out.push({ id: x.id, title: x.snippet.title, img: x.snippet.thumbnails.medium.url,
+          sec: seconds(x.contentDetails.duration), channel: ch.title });
+      }
+    }
+    pageToken = p.nextPageToken;
+    if (!pageToken) break;
+  }
+  return cache[ch.id] = out;
+}
+
+$('show').onclick = async () => {
+  if (!load('key', '') || !channels.length) return go('settings');
+  go('list');
+  const mine = run;
+  $('films').replaceChildren();
+  $('more').hidden = true;
+  $('status').textContent = 'Letar klipp…';
+  try {
+    const match = channels.filter(c => age >= c.min && age <= c.max);
+    const all = (await Promise.all(match.map(videos))).flat();
+    if (mine !== run) return;
+    pool = all.filter(v => v.sec <= time * 60 && v.sec >= time * 60 * MIN_ANDEL && !hidden.includes(v.id))
+      .map(v => [Math.random(), v]).sort((a, b) => a[0] - b[0]).map(a => a[1]);
+    render(0);
+  } catch (e) { $('status').textContent = 'Det gick inte att hämta: ' + e.message }
+};
+
+let offset = 0;
+function render(start) {
+  offset = start < pool.length ? start : 0;
+  $('status').textContent = pool.length ? `${pool.length} klipp passar` :
+    'Inga klipp passar. Välj en annan tid eller lägg till fler kanaler för den åldern.';
+  $('more').hidden = pool.length <= 4;
+  $('films').replaceChildren(...pool.slice(offset, offset + 4).map(v => {
+    const card = el('div', '', 'film'), b = el('button'), img = el('img'), h = el('button', 'Inte hans smak, dölj', 'hide');
+    img.src = v.img; img.alt = '';
+    const len = `${Math.floor(v.sec / 60)}:${String(v.sec % 60).padStart(2, '0')}`;
+    b.append(img, el('span', v.title), el('span', `${len} min, ${v.channel}`));
+    b.onclick = () => start_(v);
+    h.onclick = () => { hidden.push(v.id); save('hidden', hidden); pool = pool.filter(x => x !== v); render(offset) };
+    card.append(b, h);
+    return card;
+  }));
+}
+$('more').onclick = () => { render(offset + 4); scrollTo(0, 0) };
+
+function stopPlayer() {
+  clearInterval(watcher);
+  player?.destroy();
+  player = null;
+  $('frame').replaceChildren();
+}
+function finish() { stopPlayer(); go('end') }
+
+function start_(v) {
+  if (!window.YT?.Player) { $('status').textContent = 'Spelaren laddas, tryck igen.'; return }
+  go('play');
+  $('title').textContent = v.title;
+  const host = el('div');
+  $('frame').replaceChildren(host);
+  player = new YT.Player(host, {
+    videoId: v.id,
+    playerVars: { autoplay: 1, controls: 0, disablekb: 1, rel: 0, playsinline: 1, iv_load_policy: 3 },
+    events: {
+      onStateChange: e => { if (e.data === YT.PlayerState.ENDED) finish() },
+      onError: () => { stopPlayer(); go('list'); $('status').textContent = 'Klippet gick inte att spela. Välj ett annat.' }
+    }
+  });
+  watcher = setInterval(() => {
+    const now = player?.getVideoData?.().video_id;
+    // Avsluta om ett annat klipp startat, eller strax före slutet
+    if ((now && now !== v.id) || player?.getCurrentTime?.() >= v.sec - 1) finish();
+  }, 400);
+}
+
+$('pause').onclick = () => player?.getPlayerState?.() === 1 ? player.pauseVideo() : player?.playVideo?.();
+
+function hold(button, action) {
+  let t;
+  button.onpointerdown = () => t = setTimeout(action, 2000);
+  button.onpointerup = button.onpointerleave = button.onpointercancel = () => clearTimeout(t);
+  button.onkeydown = e => { if (e.key === 'Enter') action() };
+  button.oncontextmenu = e => e.preventDefault();
+}
+hold($('abort'), () => { stopPlayer(); go('home') });
+hold($('back'), () => go('home'));
+
+$('key').value = load('key', '');
+$('key').onchange = () => save('key', $('key').value.trim());
+
+function listChannels() {
+  $('channels').replaceChildren(...channels.map(c => {
+    const row = el('p', `${c.title} (${c.min}–${c.max} år) `), b = el('button', 'Ta bort', 'quiet');
+    b.onclick = () => { channels = channels.filter(x => x !== c); save('channels', channels); listChannels() };
+    row.append(b);
+    return row;
+  }));
+}
+listChannels();
+
+$('add').onclick = async () => {
+  const raw = decodeURIComponent($('handle').value.trim());
+  const id = raw.match(/UC[\w-]{22}/)?.[0];
+  const handle = raw.match(/@[^/?\s]+/)?.[0] || '@' + raw;
+  try {
+    const j = await api('channels', { part: 'snippet,contentDetails', ...(id ? { id } : { forHandle: handle }) });
+    const c = j.items?.[0];
+    if (!c) throw new Error('Hittade ingen kanal med det namnet');
+    channels = channels.filter(x => x.id !== c.id);
+    channels.push({ id: c.id, title: c.snippet.title, uploads: c.contentDetails.relatedPlaylists.uploads,
+      min: +$('min').value, max: +$('max').value });
+    save('channels', channels); listChannels();
+    $('handle').value = ''; $('msg').textContent = 'Tillagd: ' + c.snippet.title;
+  } catch (e) { $('msg').textContent = e.message }
+};
+$('unhide').onclick = () => { save('hidden', hidden = []); $('msg').textContent = 'Alla klipp visas igen.' };
+</script>
+</body>
+</html>
